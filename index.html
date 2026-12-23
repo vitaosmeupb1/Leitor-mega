@@ -120,6 +120,11 @@
           </div>
 
           <div class="flex items-center gap-1.5">
+            <div id="zoomControls" class="hidden inline-flex items-center rounded-lg bg-emerald-950/90 p-0.5 border border-emerald-700/60">
+              <button id="btnZoom1x" type="button" data-zoom="1" class="px-2 py-1 rounded-md text-[11px] font-extrabold bg-amber-400 text-emerald-950 transition cursor-pointer">1x</button>
+              <button id="btnZoom2x" type="button" data-zoom="2" class="px-2 py-1 rounded-md text-[11px] font-bold text-emerald-200 hover:text-white transition cursor-pointer">2x</button>
+              <button id="btnZoom4x" type="button" data-zoom="4" class="px-2 py-1 rounded-md text-[11px] font-bold text-emerald-200 hover:text-white transition cursor-pointer">4x</button>
+            </div>
             <button id="btnTorch" type="button" title="Lanterna" class="hidden p-2 rounded-lg bg-emerald-950/80 hover:bg-emerald-800/80 border border-emerald-700/50 text-amber-300 transition cursor-pointer">
               <i data-lucide="flashlight" class="w-4 h-4"></i>
             </button>
@@ -438,6 +443,8 @@
       let mediaStream = null;
       let videoTrack = null;
       let torchEnabled = false;
+      let currentZoom = 1;
+      let digitalZoomFactor = 1;
       let soundEnabled = true;
       let autoScanTimer = null;
       let lastLiveSignature = '';
@@ -485,6 +492,10 @@
         btnStartCamera: document.getElementById('btnStartCamera'),
         btnStopCamera: document.getElementById('btnStopCamera'),
         btnCaptureNow: document.getElementById('btnCaptureNow'),
+        zoomControls: document.getElementById('zoomControls'),
+        btnZoom1x: document.getElementById('btnZoom1x'),
+        btnZoom2x: document.getElementById('btnZoom2x'),
+        btnZoom4x: document.getElementById('btnZoom4x'),
         btnTorch: document.getElementById('btnTorch'),
         btnSoundToggle: document.getElementById('btnSoundToggle'),
         soundIcon: document.getElementById('soundIcon'),
@@ -646,14 +657,14 @@
             const r = data[idx];
             const g = data[idx + 1];
             const b = data[idx + 2];
-            // Strict yellow volante paper signature: bright R & G clearly above B
+            // Adaptive yellow volante paper signature (works under indoor LED / phone AWB)
             const isYellow =
-              r > 105 &&
-              g > 90 &&
-              (r - b) > 28 &&
-              (g - b) > 20 &&
-              r >= g * 0.82 &&
-              g >= r * 0.68;
+              r > 82 &&
+              g > 72 &&
+              (r - b) > 14 &&
+              (g - b) > 10 &&
+              r >= g * 0.80 &&
+              g >= r * 0.64;
             if (isYellow) {
               yellowMask[rowOff + x] = 1;
               if (x >= scanX0 && x < scanX1) rowCnt++;
@@ -666,13 +677,13 @@
         const rawBands = [];
         let inBand = false;
         let bandStart = 0;
-        const minBandHeight = Math.max(28, Math.floor(h * (isGuideCropped ? 0.14 : 0.065)));
+        const minBandHeight = Math.max(24, Math.floor(h * (isGuideCropped ? 0.12 : 0.06)));
 
         for (let y = 0; y < h; y++) {
-          if (rowYellowCount[y] > 0.34 && !inBand) {
+          if (rowYellowCount[y] > 0.26 && !inBand) {
             inBand = true;
             bandStart = y;
-          } else if (rowYellowCount[y] <= 0.34 && inBand) {
+          } else if (rowYellowCount[y] <= 0.26 && inBand) {
             inBand = false;
             if (y - bandStart >= minBandHeight) {
               rawBands.push({ ys: bandStart, ye: y, bh: y - bandStart });
@@ -683,44 +694,71 @@
           rawBands.push({ ys: bandStart, ye: h, bh: h - bandStart });
         }
 
-        // Keep only bands that match real Caixa yellow Quadros (tallest bands, similar height)
+        // Helper: find horizontal yellow bounds for any vertical slice
+        function findHorizontalBounds(ys, ye) {
+          const bh = Math.max(1, ye - ys);
+          let foundLeft = -1;
+          let foundRight = -1;
+          for (let x = 0; x < w; x++) {
+            let colCnt = 0;
+            for (let y = ys; y < ye; y++) {
+              colCnt += yellowMask[y * w + x];
+            }
+            if (colCnt / bh > 0.24) {
+              if (foundLeft === -1) foundLeft = x;
+              foundRight = x;
+            }
+          }
+          return { foundLeft, foundRight };
+        }
+
+        // Expand merged bands: on phone cameras, the thin 2px white line between Quadros 1/2/3
+        // often blurs so 2 or 3 Quadros merge into one tall yellow rectangle!
+        const candidateBands = [];
+        rawBands.forEach((band) => {
+          const { foundLeft, foundRight } = findHorizontalBounds(band.ys, band.ye);
+          if (foundLeft === -1 || (foundRight - foundLeft) < w * 0.35) return;
+          const bw = foundRight - foundLeft;
+          const aspect = bw / Math.max(1, band.bh);
+
+          if (aspect >= 1.95 && aspect <= 5.0) {
+            // Single Quadro (real Caixa aspect ~3.24)
+            candidateBands.push({ ys: band.ys, ye: band.ye, bh: band.bh, lx: foundLeft, rx: foundRight });
+          } else if (aspect >= 1.30 && aspect < 1.95) {
+            // 2 Quadros merged vertically -> split into 2 equal Quadros
+            const mid = Math.floor((band.ys + band.ye) / 2);
+            candidateBands.push({ ys: band.ys, ye: mid, bh: mid - band.ys, lx: foundLeft, rx: foundRight });
+            candidateBands.push({ ys: mid, ye: band.ye, bh: band.ye - mid, lx: foundLeft, rx: foundRight });
+          } else if (aspect >= 0.78 && aspect < 1.30) {
+            // 3 Quadros merged vertically -> split into 3 equal Quadros
+            const h3 = band.bh / 3;
+            for (let k = 0; k < 3; k++) {
+              const sY = Math.floor(band.ys + k * h3);
+              const eY = Math.floor(band.ys + (k + 1) * h3);
+              candidateBands.push({ ys: sY, ye: eY, bh: eY - sY, lx: foundLeft, rx: foundRight });
+            }
+          }
+        });
+
+        // Keep only the main Quadro bands (filter out smaller bottom Bolão/Surpresinha strips)
         let gameBands = [];
-        if (rawBands.length > 0) {
-          const maxBh = Math.max(...rawBands.map(b => b.bh));
-          const tallBands = rawBands.filter(b => b.bh >= maxBh * 0.72);
-          gameBands = tallBands.slice(0, 3);
+        if (candidateBands.length > 0) {
+          const maxBh = Math.max(...candidateBands.map(b => b.bh));
+          gameBands = candidateBands.filter(b => b.bh >= maxBh * 0.70).slice(0, 3);
         }
 
         const threshold = thresholdPct / 100;
         const targetCount = getTargetCount();
         const results = [];
 
-        // 3. For each detected Quadro band, strictly verify yellow coverage & aspect ratio before reading
-        gameBands.forEach((band, qIdx) => {
-          let foundLeft = -1;
-          let foundRight = -1;
-          for (let x = 0; x < w; x++) {
-            let colCnt = 0;
-            for (let y = band.ys; y < band.ye; y++) {
-              colCnt += yellowMask[y * w + x];
-            }
-            if (colCnt / band.bh > 0.32) {
-              if (foundLeft === -1) foundLeft = x;
-              foundRight = x;
-            }
-          }
-          if (foundLeft === -1 || foundRight - foundLeft < w * 0.45) return;
-
-          const lx = foundLeft;
-          const rx = foundRight;
+        // 3. For each detected Quadro band, verify yellow coverage before reading 6x10 grid
+        gameBands.forEach((band) => {
+          const lx = band.lx;
+          const rx = band.rx;
           const bw = rx - lx;
           const bh = band.ye - band.ys;
-          const aspect = bw / Math.max(1, bh);
 
-          // Real Caixa Quadro aspect ratio is ~3.24 (reject walls/desks/non-ticket shapes)
-          if (aspect < 2.0 || aspect > 4.6) return;
-
-          // Verify at least 45% of the detected rectangle is genuine yellow paper
+          // Verify at least 35% of the detected rectangle is genuine yellow paper
           let boxYellowPixels = 0;
           let boxSampledPixels = 0;
           for (let y = band.ys; y < band.ye; y += 2) {
@@ -730,7 +768,7 @@
               if (yellowMask[rowOff + x]) boxYellowPixels++;
             }
           }
-          if (boxSampledPixels === 0 || (boxYellowPixels / boxSampledPixels) < 0.45) return;
+          if (boxSampledPixels === 0 || (boxYellowPixels / boxSampledPixels) < 0.35) return;
 
           // Compute local average yellow paper RGB inside this Quadro (adaptive to lighting!)
           let sumR = 0, sumG = 0, sumB = 0, yCount = 0;
@@ -817,12 +855,12 @@
           const isCanceled = anularTot > 0 && (anularInk / anularTot) >= Math.max(0.28, threshold);
 
           // Anti-noise verification: on a real volante, almost all unmarked cells are clean yellow (< 0.08 ink)
-          const cleanCells = cellBoxes.filter(c => c.score < 0.08).length;
+          const cleanCells = cellBoxes.filter(c => c.score < 0.10).length;
           const markedScores = cellBoxes.filter(c => c.isMarked).map(c => c.score);
           const unmarkedScores = cellBoxes.filter(c => !c.isMarked).map(c => c.score);
           const minMarked = markedScores.length ? Math.min(...markedScores) : 0;
           const maxUnmarked = unmarkedScores.length ? Math.max(...unmarkedScores) : 0;
-          const hasCleanSeparation = cleanCells >= 42 && (markedScores.length === 0 || (minMarked - maxUnmarked) >= 0.08);
+          const hasCleanSeparation = cleanCells >= 38 && (markedScores.length === 0 || (minMarked - maxUnmarked) >= 0.06);
           const isValidGame =
             !isCanceled &&
             hasCleanSeparation &&
@@ -915,12 +953,25 @@
         if (!srcW || !srcH) return null;
 
         let sx = 0, sy = 0, sw = srcW, sh = srcH;
+        if (isVideo && digitalZoomFactor > 1) {
+          const zW = srcW / digitalZoomFactor;
+          const zH = srcH / digitalZoomFactor;
+          sx = (srcW - zW) / 2;
+          sy = (srcH - zH) / 2;
+          sw = zW;
+          sh = zH;
+        }
         if (cropToGuide) {
-          // Match the central guide box area
-          sx = Math.floor(srcW * 0.05);
-          sy = Math.floor(srcH * 0.10);
-          sw = Math.floor(srcW * 0.90);
-          sh = Math.floor(srcH * 0.80);
+          // Match the central guide box area inside the (possibly zoomed) frame
+          sx = Math.floor(sx + sw * 0.05);
+          sy = Math.floor(sy + sh * 0.10);
+          sw = Math.floor(sw * 0.90);
+          sh = Math.floor(sh * 0.80);
+        } else {
+          sx = Math.floor(sx);
+          sy = Math.floor(sy);
+          sw = Math.floor(sw);
+          sh = Math.floor(sh);
         }
 
         const targetMaxW = 680;
@@ -1214,8 +1265,10 @@
           els.cameraVideo.classList.remove('hidden');
           els.cameraIdleState.classList.add('hidden');
           els.cameraGuideOverlay.classList.remove('hidden');
+          els.zoomControls.classList.remove('hidden');
           els.btnCaptureNow.disabled = false;
           els.btnStopCamera.classList.remove('hidden');
+          await setCameraZoom(currentZoom);
           switchTab('camera');
           startAutoScanLoop();
           showToast('Câmera ativa! Aponte para os 3 quadros amarelos.', 'success');
@@ -1232,13 +1285,62 @@
           videoTrack = null;
         }
         torchEnabled = false;
+        digitalZoomFactor = 1;
+        els.cameraVideo.style.transform = '';
         els.cameraVideo.srcObject = null;
         els.cameraVideo.classList.add('hidden');
         els.cameraGuideOverlay.classList.add('hidden');
+        els.zoomControls.classList.add('hidden');
         els.cameraIdleState.classList.remove('hidden');
         els.btnCaptureNow.disabled = true;
         els.btnStopCamera.classList.add('hidden');
         els.btnTorch.classList.add('hidden');
+      }
+
+      function updateZoomButtonsUI(level) {
+        [els.btnZoom1x, els.btnZoom2x, els.btnZoom4x].forEach((btn) => {
+          const z = Number(btn.dataset.zoom);
+          if (z === level) {
+            btn.className = 'px-2 py-1 rounded-md text-[11px] font-extrabold bg-amber-400 text-emerald-950 transition cursor-pointer';
+          } else {
+            btn.className = 'px-2 py-1 rounded-md text-[11px] font-bold text-emerald-200 hover:text-white transition cursor-pointer';
+          }
+        });
+      }
+
+      async function setCameraZoom(targetZoom) {
+        currentZoom = targetZoom;
+        updateZoomButtonsUI(targetZoom);
+        digitalZoomFactor = 1;
+        let hwApplied = false;
+
+        if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
+          try {
+            const caps = videoTrack.getCapabilities();
+            if (caps && caps.zoom) {
+              const minZ = caps.zoom.min || 1;
+              const maxZ = caps.zoom.max || 1;
+              const hwZoom = Math.min(maxZ, Math.max(minZ, targetZoom));
+              await videoTrack.applyConstraints({ advanced: [{ zoom: hwZoom }] });
+              hwApplied = true;
+              // If user asked for 4x and hardware max is lower (e.g. 2x), complement digitally
+              if (targetZoom > hwZoom) {
+                digitalZoomFactor = targetZoom / hwZoom;
+              }
+            }
+          } catch (_) {
+            hwApplied = false;
+          }
+        }
+
+        if (!hwApplied) {
+          digitalZoomFactor = targetZoom;
+        }
+
+        els.cameraVideo.style.transformOrigin = 'center center';
+        els.cameraVideo.style.transform = digitalZoomFactor > 1 ? `scale(${digitalZoomFactor})` : '';
+        stableMatchCount = 0;
+        lastLiveSignature = '';
       }
 
       function startAutoScanLoop() {
@@ -1270,7 +1372,8 @@
           if (valid.length === 0) {
             stableMatchCount = 0;
             lastLiveSignature = '';
-            els.liveStatusPill.textContent = `Volante detectado — enquadre firme (${getTargetCount()} dezenas/quadro)`;
+            const countsText = analysis.quadros.map(q => `Q${q.quadro}:${q.numbers.length}`).join(' • ');
+            els.liveStatusPill.textContent = `Volante visto (${countsText}) — ajuste foco/distância (meta: ${getTargetCount()})`;
             return;
           }
 
@@ -1291,16 +1394,16 @@
             stableMatchCount = 1;
           }
 
-          els.liveStatusPill.textContent = `Confirmando ${novelGames.length} ${novelGames.length === 1 ? 'jogo' : 'jogos'} (${stableMatchCount}/3)... mantenha firme`;
+          els.liveStatusPill.textContent = `Confirmando ${novelGames.length} ${novelGames.length === 1 ? 'jogo' : 'jogos'} (${stableMatchCount}/2)... mantenha firme`;
 
-          // Lock in once 3 consecutive frames match identically, then stop camera immediately
-          if (stableMatchCount >= 3 && sig !== lastAutoAddedSignature) {
+          // Lock in once 2 consecutive frames match identically, then stop camera immediately
+          if (stableMatchCount >= 2 && sig !== lastAutoAddedSignature) {
             lastAutoAddedSignature = sig;
             lastAutoCaptureTime = Date.now();
             stableMatchCount = 0;
             processSourceImage(els.cameraVideo, 'Câmera (Auto)', true, true, true);
           }
-        }, 650);
+        }, 550);
       }
 
       function stopAutoScanLoop() {
@@ -1491,6 +1594,9 @@
         }
       });
       els.btnTorch.addEventListener('click', toggleTorch);
+      els.btnZoom1x.addEventListener('click', () => setCameraZoom(1));
+      els.btnZoom2x.addEventListener('click', () => setCameraZoom(2));
+      els.btnZoom4x.addEventListener('click', () => setCameraZoom(4));
 
       els.btnCaptureNow.addEventListener('click', () => {
         if (!mediaStream) return;
