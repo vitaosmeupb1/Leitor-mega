@@ -314,10 +314,10 @@
               <option value="numbered">Numerado (Jogo 01: 02 04 ...)</option>
             </select>
           </div>
-          <label class="inline-flex items-center gap-1.5 text-xs text-emerald-200/85 cursor-pointer select-none">
-            <input id="chkIgnoreDuplicates" type="checkbox" checked class="w-3.5 h-3.5 rounded accent-amber-400 cursor-pointer" />
-            <span>Ignorar repetidos</span>
-          </label>
+          <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-emerald-900/80 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300 select-none">
+            <i data-lucide="shield-check" class="w-3.5 h-3.5 text-amber-300"></i>
+            Mín. 6 dez. • Sem duplicados
+          </span>
         </div>
 
         <!-- Plain Text Organized Box (One Game Below Another) -->
@@ -435,6 +435,7 @@
       let lastLiveSignature = '';
       let stableMatchCount = 0;
       let lastAutoAddedSignature = '';
+      let lastAutoCaptureTime = 0;
       let lastAnalyzedImage = null; // HTMLImageElement or HTMLCanvasElement for instant re-analysis on slider change
       let lastAnalyzedSourceLabel = '';
       let lastAnalyzedUseGuideCrop = false;
@@ -483,7 +484,6 @@
         fileInputGallery: document.getElementById('fileInputGallery'),
         chkAutoScan: document.getElementById('chkAutoScan'),
         chkAccumulate: document.getElementById('chkAccumulate'),
-        chkIgnoreDuplicates: document.getElementById('chkIgnoreDuplicates'),
         sensitivitySlider: document.getElementById('sensitivitySlider'),
         thresholdLabel: document.getElementById('thresholdLabel'),
         lastTicketCard: document.getElementById('lastTicketCard'),
@@ -565,12 +565,28 @@
         } catch (_) {}
       }
 
+      function gameKey(numbers) {
+        return Array.from(new Set(numbers)).sort((a, b) => a - b).map(pad2).join('-');
+      }
+
       function loadGamesFromStorage() {
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
           if (raw) {
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) games = parsed;
+            if (Array.isArray(parsed)) {
+              const seen = new Set();
+              games = [];
+              parsed.forEach((g) => {
+                if (!g || !Array.isArray(g.numbers)) return;
+                const cleanNums = Array.from(new Set(g.numbers.map(Number).filter(n => n >= 1 && n <= 60))).sort((a, b) => a - b);
+                if (cleanNums.length < 6 || cleanNums.length > 20) return;
+                const key = gameKey(cleanNums);
+                if (seen.has(key)) return;
+                seen.add(key);
+                games.push({ ...g, numbers: cleanNums });
+              });
+            }
           }
         } catch (_) {}
       }
@@ -819,11 +835,16 @@
           ctx.strokeRect(b.lx, b.ys, b.rx - b.lx, b.ye - b.ys);
 
           // Quadro label pill
-          const label = q.canceled ? `Q${q.quadro} (ANULADO)` : `QUADRO ${q.quadro} (${q.numbers.length})`;
+          const isTooFew = !q.canceled && q.numbers.length > 0 && q.numbers.length < 6;
+          const label = q.canceled
+            ? `Q${q.quadro} (ANULADO)`
+            : isTooFew
+              ? `Q${q.quadro} (IGNORADO: ${q.numbers.length}/6)`
+              : `QUADRO ${q.quadro} (${q.numbers.length})`;
           ctx.font = `bold ${Math.max(12, Math.floor(out.width * 0.028))}px Inter, sans-serif`;
           const tw = ctx.measureText(label).width + 12;
           const th = Math.max(18, Math.floor(out.width * 0.04));
-          ctx.fillStyle = q.canceled ? 'rgba(225, 29, 72, 0.9)' : 'rgba(4, 29, 21, 0.88)';
+          ctx.fillStyle = q.canceled ? 'rgba(225, 29, 72, 0.9)' : isTooFew ? 'rgba(180, 83, 9, 0.92)' : 'rgba(4, 29, 21, 0.88)';
           ctx.fillRect(b.lx, Math.max(0, b.ys - th), tw, th);
           ctx.fillStyle = '#fde68a';
           ctx.fillText(label, b.lx + 6, Math.max(th - 5, b.ys - 5));
@@ -857,8 +878,8 @@
         els.overlayCanvas.classList.remove('hidden');
         els.previewEmptyState.classList.add('hidden');
         els.previewLegend.classList.remove('hidden');
-        const activeGames = analysis.quadros.filter(q => q.numbers.length > 0 && !q.canceled).length;
-        els.lastScanStats.textContent = `${analysis.quadros.length} quadros • ${activeGames} jogos detectados`;
+        const activeGames = analysis.quadros.filter(q => q.numbers.length >= 6 && q.numbers.length <= 20 && !q.canceled).length;
+        els.lastScanStats.textContent = `${analysis.quadros.length} quadros • ${activeGames} jogos válidos (≥6 dez.)`;
       }
 
       // Prepare scaled working canvas from an image or video
@@ -905,21 +926,28 @@
         drawVerificationOverlay(work, analysis);
         renderLastTicketBreakdown(analysis, sourceLabel);
 
-        const validQuadros = analysis.quadros.filter(q => q.numbers.length > 0 && !q.canceled);
+        const validQuadros = analysis.quadros.filter(q => q.numbers.length >= 6 && q.numbers.length <= 20 && !q.canceled);
+        const incompleteQuadros = analysis.quadros.filter(q => q.numbers.length > 0 && q.numbers.length < 6 && !q.canceled);
+
         if (validQuadros.length === 0) {
           if (!silentNoGames) {
-            showToast('Nenhum número marcado detectado. Tente melhorar a luz ou ajustar a sensibilidade.', 'warning');
+            if (incompleteQuadros.length > 0) {
+              showToast('Quadros com menos de 6 dezenas foram ignorados. Ajuste a luz ou sensibilidade.', 'warning');
+            } else {
+              showToast('Nenhum jogo válido (mín. 6 dezenas) detectado. Tente melhorar a luz ou ajustar a sensibilidade.', 'warning');
+            }
           }
           return analysis;
         }
 
-        const addedCount = commitDetectedGames(validQuadros, sourceLabel);
-        playBeep();
-        vibrateDevice();
-        if (addedCount > 0) {
-          showToast(`${addedCount} ${addedCount === 1 ? 'jogo lido' : 'jogos lidos'} com sucesso!`, 'success');
-        } else {
-          showToast('Os jogos desse bilhete já estão na lista (repetidos ignorados).', 'warning');
+        const { added, skippedDuplicates } = commitDetectedGames(validQuadros, sourceLabel);
+        if (added > 0) {
+          playBeep();
+          vibrateDevice();
+          const extra = incompleteQuadros.length > 0 ? ` (${incompleteQuadros.length} incompleto ignorado)` : '';
+          showToast(`${added} ${added === 1 ? 'jogo lido' : 'jogos lidos'} com sucesso!${extra}`, 'success');
+        } else if (skippedDuplicates > 0 && !silentNoGames) {
+          showToast('Bilhete já lido — jogos duplicados foram bloqueados.', 'warning');
         }
         return analysis;
       }
@@ -928,17 +956,22 @@
         if (!els.chkAccumulate.checked) {
           games = [];
         }
-        const ignoreDup = els.chkIgnoreDuplicates.checked;
-        const existingKeys = new Set(games.map(g => g.numbers.map(pad2).join('-')));
+        const existingKeys = new Set(games.map(g => gameKey(g.numbers)));
         let added = 0;
+        let skippedDuplicates = 0;
 
         validQuadros.forEach((q) => {
-          const key = q.numbers.map(pad2).join('-');
-          if (ignoreDup && existingKeys.has(key)) return;
+          const cleanNums = Array.from(new Set(q.numbers)).sort((a, b) => a - b);
+          if (cleanNums.length < 6 || cleanNums.length > 20) return;
+          const key = gameKey(cleanNums);
+          if (existingKeys.has(key)) {
+            skippedDuplicates++;
+            return;
+          }
           existingKeys.add(key);
           games.push({
             id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-            numbers: [...q.numbers],
+            numbers: cleanNums,
             quadro: q.quadro,
             source: sourceLabel
           });
@@ -947,7 +980,7 @@
 
         saveGamesToStorage();
         renderGamesList();
-        return added;
+        return { added, skippedDuplicates };
       }
 
       function renderLastTicketBreakdown(analysis, sourceLabel) {
@@ -997,8 +1030,15 @@
           row.appendChild(left);
 
           const status = document.createElement('span');
-          status.className = `text-[11px] font-semibold ${q.numbers.length === 6 ? 'text-emerald-400' : q.numbers.length === 0 ? 'text-emerald-400/40' : 'text-amber-300'}`;
-          status.textContent = q.canceled ? 'Ignorado' : q.numbers.length === 0 ? '—' : `${q.numbers.length} dez.`;
+          const isValidCount = q.numbers.length >= 6 && q.numbers.length <= 20;
+          status.className = `text-[11px] font-semibold ${q.canceled ? 'text-rose-400' : isValidCount ? 'text-emerald-400' : q.numbers.length === 0 ? 'text-emerald-400/40' : 'text-amber-300'}`;
+          status.textContent = q.canceled
+            ? 'Anulado'
+            : q.numbers.length === 0
+              ? '—'
+              : isValidCount
+                ? `${q.numbers.length} dez. ✓`
+                : `Ignorado (${q.numbers.length}/6)`;
           row.appendChild(status);
 
           els.lastTicketQuadros.appendChild(row);
@@ -1176,6 +1216,8 @@
 
         autoScanTimer = setInterval(() => {
           if (!mediaStream || els.cameraVideo.readyState < 2 || !els.chkAutoScan.checked) return;
+          if (Date.now() - lastAutoCaptureTime < 1800) return;
+
           const work = prepareWorkCanvas(els.cameraVideo, true, true);
           if (!work) return;
           const analysis = analyzeTicketCanvas(work, Number(els.sensitivitySlider.value), true);
@@ -1183,11 +1225,21 @@
 
           if (valid.length === 0) {
             stableMatchCount = 0;
-            els.liveStatusPill.textContent = 'Alinhe os 3 quadros amarelos dentro da moldura';
+            lastLiveSignature = '';
+            els.liveStatusPill.textContent = 'Alinhe os 3 quadros amarelos (mín. 6 dezenas por quadro)';
             return;
           }
 
-          const sig = valid.map(q => q.numbers.map(pad2).join('-')).join('|');
+          const existingKeys = new Set(games.map(g => gameKey(g.numbers)));
+          const novelGames = valid.filter(q => !existingKeys.has(gameKey(q.numbers)));
+
+          if (novelGames.length === 0) {
+            stableMatchCount = 0;
+            els.liveStatusPill.textContent = 'Bilhete já lido (sem duplicar) — aponte o próximo';
+            return;
+          }
+
+          const sig = valid.map(q => gameKey(q.numbers)).join('|');
           if (sig === lastLiveSignature) {
             stableMatchCount++;
           } else {
@@ -1195,13 +1247,15 @@
             stableMatchCount = 1;
           }
 
-          els.liveStatusPill.textContent = `Detectando ${valid.length} ${valid.length === 1 ? 'jogo' : 'jogos'}... mantenha firme`;
+          els.liveStatusPill.textContent = `Detectando ${novelGames.length} ${novelGames.length === 1 ? 'novo jogo' : 'novos jogos'}... mantenha firme`;
 
           // Lock in once 2 consecutive frames match identically
           if (stableMatchCount >= 2 && sig !== lastAutoAddedSignature) {
             lastAutoAddedSignature = sig;
+            lastAutoCaptureTime = Date.now();
+            stableMatchCount = 0;
             processSourceImage(els.cameraVideo, 'Câmera (Auto)', true, true, true);
-            els.liveStatusPill.textContent = `Bilhete capturado (${valid.length} jogos)! Aponte o próximo`;
+            els.liveStatusPill.textContent = `Capturado (${novelGames.length} ${novelGames.length === 1 ? 'jogo' : 'jogos'})! Aponte o próximo bilhete`;
           }
         }, 700);
       }
@@ -1442,6 +1496,12 @@
         const sorted = Array.from(modalDraftNumbers).sort((a, b) => a - b);
         if (sorted.length < 6) {
           showToast('Selecione pelo menos 6 dezenas.', 'warning');
+          return;
+        }
+        const newKey = gameKey(sorted);
+        const duplicateExists = games.some(g => g.id !== editingGameId && gameKey(g.numbers) === newKey);
+        if (duplicateExists) {
+          showToast('Esse jogo já existe na lista (duplicado bloqueado).', 'warning');
           return;
         }
         if (editingGameId) {
