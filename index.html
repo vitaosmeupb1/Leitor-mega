@@ -197,16 +197,18 @@
             <p class="text-sm font-medium">Nenhuma imagem analisada ainda</p>
             <p class="text-xs mt-1 text-emerald-300/60">Capture pela câmera, envie uma foto ou clique em "Testar Modelo".</p>
           </div>
-          <div id="previewLegend" class="hidden w-full px-3 py-2 bg-black/60 border-t border-emerald-800/60 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <span class="inline-flex items-center gap-1.5 text-emerald-300">
-              <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span>
-              Dezena detectada
-            </span>
-            <span class="inline-flex items-center gap-1.5 text-amber-300">
-              <span class="w-2.5 h-2.5 border border-amber-400 inline-block"></span>
-              Quadros detectados automaticamente
-            </span>
-            <span id="lastScanStats" class="font-mono-num text-emerald-200/80"></span>
+          <div id="previewLegend" class="hidden w-full px-3 py-2.5 bg-black/70 border-t border-emerald-800/60 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div class="flex flex-wrap items-center gap-3">
+              <span class="inline-flex items-center gap-1.5 text-emerald-300">
+                <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span>
+                Dezena detectada
+              </span>
+              <span id="lastScanStats" class="font-mono-num text-emerald-200/80"></span>
+            </div>
+            <button id="btnScanNext" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-emerald-950 font-extrabold text-xs transition shadow cursor-pointer">
+              <i data-lucide="camera" class="w-3.5 h-3.5"></i>
+              Escanear Próximo Bilhete
+            </button>
           </div>
         </div>
 
@@ -314,10 +316,16 @@
               <option value="numbered">Numerado (Jogo 01: 02 04 ...)</option>
             </select>
           </div>
-          <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-emerald-900/80 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300 select-none">
-            <i data-lucide="shield-check" class="w-3.5 h-3.5 text-amber-300"></i>
-            Mín. 6 dez. • Sem duplicados
-          </span>
+          <div class="flex items-center gap-2">
+            <label for="exactCountSelect" class="text-xs font-medium text-emerald-200/85">Por quadro:</label>
+            <select id="exactCountSelect" class="bg-emerald-900 text-amber-300 text-xs font-bold rounded-lg px-2 py-1.5 border border-amber-400/40 focus:outline-none focus:border-amber-400 cursor-pointer">
+              <option value="6" selected>Exato: 6 dezenas</option>
+              <option value="7">Exato: 7 dezenas</option>
+              <option value="8">Exato: 8 dezenas</option>
+              <option value="9">Exato: 9 dezenas</option>
+              <option value="10">Exato: 10 dezenas</option>
+            </select>
+          </div>
         </div>
 
         <!-- Plain Text Organized Box (One Game Below Another) -->
@@ -489,6 +497,8 @@
         lastTicketCard: document.getElementById('lastTicketCard'),
         lastTicketSource: document.getElementById('lastTicketSource'),
         lastTicketQuadros: document.getElementById('lastTicketQuadros'),
+        btnScanNext: document.getElementById('btnScanNext'),
+        exactCountSelect: document.getElementById('exactCountSelect'),
         formatSelect: document.getElementById('formatSelect'),
         organizedOutput: document.getElementById('organizedOutput'),
         btnCopyAll: document.getElementById('btnCopyAll'),
@@ -565,6 +575,10 @@
         } catch (_) {}
       }
 
+      function getTargetCount() {
+        return Number(els.exactCountSelect ? els.exactCountSelect.value : 6) || 6;
+      }
+
       function gameKey(numbers) {
         return Array.from(new Set(numbers)).sort((a, b) => a - b).map(pad2).join('-');
       }
@@ -632,14 +646,14 @@
             const r = data[idx];
             const g = data[idx + 1];
             const b = data[idx + 2];
-            // Yellow/cream paper signature: R and G significantly above B, reasonably bright
+            // Strict yellow volante paper signature: bright R & G clearly above B
             const isYellow =
-              r > 95 &&
-              g > 82 &&
-              (r - b) > 24 &&
-              (g - b) > 16 &&
-              r >= g * 0.80 &&
-              g >= r * 0.65;
+              r > 105 &&
+              g > 90 &&
+              (r - b) > 28 &&
+              (g - b) > 20 &&
+              r >= g * 0.82 &&
+              g >= r * 0.68;
             if (isYellow) {
               yellowMask[rowOff + x] = 1;
               if (x >= scanX0 && x < scanX1) rowCnt++;
@@ -648,17 +662,17 @@
           rowYellowCount[y] = rowCnt / scanW;
         }
 
-        // 2. Find contiguous vertical yellow bands (each Quadro is a yellow block)
+        // 2. Find contiguous vertical yellow bands (NEVER fallback blindly to empty scene)
         const rawBands = [];
         let inBand = false;
         let bandStart = 0;
-        const minBandHeight = Math.max(24, Math.floor(h * (isGuideCropped ? 0.16 : 0.065)));
+        const minBandHeight = Math.max(28, Math.floor(h * (isGuideCropped ? 0.14 : 0.065)));
 
         for (let y = 0; y < h; y++) {
-          if (rowYellowCount[y] > 0.24 && !inBand) {
+          if (rowYellowCount[y] > 0.34 && !inBand) {
             inBand = true;
             bandStart = y;
-          } else if (rowYellowCount[y] <= 0.24 && inBand) {
+          } else if (rowYellowCount[y] <= 0.34 && inBand) {
             inBand = false;
             if (y - bandStart >= minBandHeight) {
               rawBands.push({ ys: bandStart, ye: y, bh: y - bandStart });
@@ -669,59 +683,54 @@
           rawBands.push({ ys: bandStart, ye: h, bh: h - bandStart });
         }
 
-        // Filter out the smaller bottom bands ("Assinale quantos números" / "Bolão")
-        // The 3 game Quadros are the tallest bands and have similar heights
+        // Keep only bands that match real Caixa yellow Quadros (tallest bands, similar height)
         let gameBands = [];
         if (rawBands.length > 0) {
           const maxBh = Math.max(...rawBands.map(b => b.bh));
-          // Keep bands that are at least 72% of the tallest yellow band height
           const tallBands = rawBands.filter(b => b.bh >= maxBh * 0.72);
           gameBands = tallBands.slice(0, 3);
         }
 
-        // Fallback if camera was cropped tightly around 3 quadros and yellow bands merged or failed
-        let usedFallback = false;
-        if (gameBands.length === 0 && isGuideCropped) {
-          usedFallback = true;
-          const slotH = Math.floor(h / 3);
-          for (let i = 0; i < 3; i++) {
-            gameBands.push({
-              ys: i * slotH + Math.floor(slotH * 0.03),
-              ye: (i + 1) * slotH - Math.floor(slotH * 0.03),
-              bh: Math.floor(slotH * 0.94)
-            });
-          }
-        }
-
         const threshold = thresholdPct / 100;
+        const targetCount = getTargetCount();
         const results = [];
 
-        // 3. For each detected Quadro band, find exact left/right yellow bounds and read 6x10 cells
+        // 3. For each detected Quadro band, strictly verify yellow coverage & aspect ratio before reading
         gameBands.forEach((band, qIdx) => {
-          let lx = Math.floor(w * 0.06);
-          let rx = Math.floor(w * 0.98);
-
-          if (!usedFallback) {
-            let foundLeft = -1;
-            let foundRight = -1;
-            for (let x = 0; x < w; x++) {
-              let colCnt = 0;
-              for (let y = band.ys; y < band.ye; y++) {
-                colCnt += yellowMask[y * w + x];
-              }
-              if (colCnt / band.bh > 0.28) {
-                if (foundLeft === -1) foundLeft = x;
-                foundRight = x;
-              }
+          let foundLeft = -1;
+          let foundRight = -1;
+          for (let x = 0; x < w; x++) {
+            let colCnt = 0;
+            for (let y = band.ys; y < band.ye; y++) {
+              colCnt += yellowMask[y * w + x];
             }
-            if (foundLeft !== -1 && foundRight - foundLeft > w * 0.35) {
-              lx = foundLeft;
-              rx = foundRight;
+            if (colCnt / band.bh > 0.32) {
+              if (foundLeft === -1) foundLeft = x;
+              foundRight = x;
             }
           }
+          if (foundLeft === -1 || foundRight - foundLeft < w * 0.45) return;
 
+          const lx = foundLeft;
+          const rx = foundRight;
           const bw = rx - lx;
           const bh = band.ye - band.ys;
+          const aspect = bw / Math.max(1, bh);
+
+          // Real Caixa Quadro aspect ratio is ~3.24 (reject walls/desks/non-ticket shapes)
+          if (aspect < 2.0 || aspect > 4.6) return;
+
+          // Verify at least 45% of the detected rectangle is genuine yellow paper
+          let boxYellowPixels = 0;
+          let boxSampledPixels = 0;
+          for (let y = band.ys; y < band.ye; y += 2) {
+            const rowOff = y * w;
+            for (let x = lx; x < rx; x += 2) {
+              boxSampledPixels++;
+              if (yellowMask[rowOff + x]) boxYellowPixels++;
+            }
+          }
+          if (boxSampledPixels === 0 || (boxYellowPixels / boxSampledPixels) < 0.45) return;
 
           // Compute local average yellow paper RGB inside this Quadro (adaptive to lighting!)
           let sumR = 0, sumG = 0, sumB = 0, yCount = 0;
@@ -807,16 +816,30 @@
           }
           const isCanceled = anularTot > 0 && (anularInk / anularTot) >= Math.max(0.28, threshold);
 
+          // Anti-noise verification: on a real volante, almost all unmarked cells are clean yellow (< 0.08 ink)
+          const cleanCells = cellBoxes.filter(c => c.score < 0.08).length;
+          const markedScores = cellBoxes.filter(c => c.isMarked).map(c => c.score);
+          const unmarkedScores = cellBoxes.filter(c => !c.isMarked).map(c => c.score);
+          const minMarked = markedScores.length ? Math.min(...markedScores) : 0;
+          const maxUnmarked = unmarkedScores.length ? Math.max(...unmarkedScores) : 0;
+          const hasCleanSeparation = cleanCells >= 42 && (markedScores.length === 0 || (minMarked - maxUnmarked) >= 0.08);
+          const isValidGame =
+            !isCanceled &&
+            hasCleanSeparation &&
+            detectedNumbers.length === targetCount;
+
           results.push({
-            quadro: qIdx + 1,
+            quadro: results.length + 1,
             bounds: { lx, rx, ys: band.ys, ye: band.ye, gx0, gx1, gy0, gy1 },
-            numbers: detectedNumbers.sort((a, b) => a - b),
+            numbers: Array.from(new Set(detectedNumbers)).sort((a, b) => a - b),
             canceled: isCanceled,
+            isValidGame,
+            hasCleanSeparation,
             cellBoxes
           });
         });
 
-        return { quadros: results, usedFallback };
+        return { quadros: results, targetCount };
       }
 
       // Draw annotated verification overlay on overlayCanvas
@@ -835,16 +858,17 @@
           ctx.strokeRect(b.lx, b.ys, b.rx - b.lx, b.ye - b.ys);
 
           // Quadro label pill
-          const isTooFew = !q.canceled && q.numbers.length > 0 && q.numbers.length < 6;
+          const targetCount = analysis.targetCount || getTargetCount();
+          const isInvalidCount = !q.canceled && q.numbers.length > 0 && !q.isValidGame;
           const label = q.canceled
             ? `Q${q.quadro} (ANULADO)`
-            : isTooFew
-              ? `Q${q.quadro} (IGNORADO: ${q.numbers.length}/6)`
-              : `QUADRO ${q.quadro} (${q.numbers.length})`;
+            : isInvalidCount
+              ? `Q${q.quadro} (IGNORADO: ${q.numbers.length}/${targetCount})`
+              : `QUADRO ${q.quadro} (${q.numbers.length}/${targetCount})`;
           ctx.font = `bold ${Math.max(12, Math.floor(out.width * 0.028))}px Inter, sans-serif`;
           const tw = ctx.measureText(label).width + 12;
           const th = Math.max(18, Math.floor(out.width * 0.04));
-          ctx.fillStyle = q.canceled ? 'rgba(225, 29, 72, 0.9)' : isTooFew ? 'rgba(180, 83, 9, 0.92)' : 'rgba(4, 29, 21, 0.88)';
+          ctx.fillStyle = q.canceled ? 'rgba(225, 29, 72, 0.9)' : isInvalidCount ? 'rgba(180, 83, 9, 0.92)' : 'rgba(4, 29, 21, 0.88)';
           ctx.fillRect(b.lx, Math.max(0, b.ys - th), tw, th);
           ctx.fillStyle = '#fde68a';
           ctx.fillText(label, b.lx + 6, Math.max(th - 5, b.ys - 5));
@@ -878,8 +902,9 @@
         els.overlayCanvas.classList.remove('hidden');
         els.previewEmptyState.classList.add('hidden');
         els.previewLegend.classList.remove('hidden');
-        const activeGames = analysis.quadros.filter(q => q.numbers.length >= 6 && q.numbers.length <= 20 && !q.canceled).length;
-        els.lastScanStats.textContent = `${analysis.quadros.length} quadros • ${activeGames} jogos válidos (≥6 dez.)`;
+        const activeGames = analysis.quadros.filter(q => q.isValidGame).length;
+        const tCount = analysis.targetCount || getTargetCount();
+        els.lastScanStats.textContent = `${analysis.quadros.length} quadros • ${activeGames} válidos (${tCount} dez.)`;
       }
 
       // Prepare scaled working canvas from an image or video
@@ -926,15 +951,18 @@
         drawVerificationOverlay(work, analysis);
         renderLastTicketBreakdown(analysis, sourceLabel);
 
-        const validQuadros = analysis.quadros.filter(q => q.numbers.length >= 6 && q.numbers.length <= 20 && !q.canceled);
-        const incompleteQuadros = analysis.quadros.filter(q => q.numbers.length > 0 && q.numbers.length < 6 && !q.canceled);
+        const targetCount = analysis.targetCount || getTargetCount();
+        const validQuadros = analysis.quadros.filter(q => q.isValidGame);
+        const rejectedQuadros = analysis.quadros.filter(q => q.numbers.length > 0 && !q.isValidGame && !q.canceled);
 
         if (validQuadros.length === 0) {
           if (!silentNoGames) {
-            if (incompleteQuadros.length > 0) {
-              showToast('Quadros com menos de 6 dezenas foram ignorados. Ajuste a luz ou sensibilidade.', 'warning');
+            if (analysis.quadros.length === 0) {
+              showToast('Nenhum bilhete amarelo da Mega detectado na imagem.', 'warning');
+            } else if (rejectedQuadros.length > 0) {
+              showToast(`Ignorado: é necessário exatamente ${targetCount} dezenas limpas por quadro.`, 'warning');
             } else {
-              showToast('Nenhum jogo válido (mín. 6 dezenas) detectado. Tente melhorar a luz ou ajustar a sensibilidade.', 'warning');
+              showToast(`Nenhum jogo válido (${targetCount} dezenas) detectado.`, 'warning');
             }
           }
           return analysis;
@@ -944,9 +972,17 @@
         if (added > 0) {
           playBeep();
           vibrateDevice();
-          const extra = incompleteQuadros.length > 0 ? ` (${incompleteQuadros.length} incompleto ignorado)` : '';
-          showToast(`${added} ${added === 1 ? 'jogo lido' : 'jogos lidos'} com sucesso!${extra}`, 'success');
+          if (isVideo) {
+            stopCamera();
+            switchTab('preview');
+          }
+          const extra = rejectedQuadros.length > 0 ? ` (${rejectedQuadros.length} quadro fora do padrão ignorado)` : '';
+          showToast(`${added} ${added === 1 ? 'jogo lido' : 'jogos lidos'}! Câmera pausada para conferência.${extra}`, 'success');
         } else if (skippedDuplicates > 0 && !silentNoGames) {
+          if (isVideo) {
+            stopCamera();
+            switchTab('preview');
+          }
           showToast('Bilhete já lido — jogos duplicados foram bloqueados.', 'warning');
         }
         return analysis;
@@ -956,13 +992,14 @@
         if (!els.chkAccumulate.checked) {
           games = [];
         }
+        const targetCount = getTargetCount();
         const existingKeys = new Set(games.map(g => gameKey(g.numbers)));
         let added = 0;
         let skippedDuplicates = 0;
 
         validQuadros.forEach((q) => {
           const cleanNums = Array.from(new Set(q.numbers)).sort((a, b) => a - b);
-          if (cleanNums.length < 6 || cleanNums.length > 20) return;
+          if (cleanNums.length !== targetCount) return;
           const key = gameKey(cleanNums);
           if (existingKeys.has(key)) {
             skippedDuplicates++;
@@ -1030,15 +1067,15 @@
           row.appendChild(left);
 
           const status = document.createElement('span');
-          const isValidCount = q.numbers.length >= 6 && q.numbers.length <= 20;
-          status.className = `text-[11px] font-semibold ${q.canceled ? 'text-rose-400' : isValidCount ? 'text-emerald-400' : q.numbers.length === 0 ? 'text-emerald-400/40' : 'text-amber-300'}`;
+          const targetCount = analysis.targetCount || getTargetCount();
+          status.className = `text-[11px] font-semibold ${q.canceled ? 'text-rose-400' : q.isValidGame ? 'text-emerald-400' : q.numbers.length === 0 ? 'text-emerald-400/40' : 'text-amber-300'}`;
           status.textContent = q.canceled
             ? 'Anulado'
             : q.numbers.length === 0
               ? '—'
-              : isValidCount
+              : q.isValidGame
                 ? `${q.numbers.length} dez. ✓`
-                : `Ignorado (${q.numbers.length}/6)`;
+                : `Ignorado (${q.numbers.length}/${targetCount})`;
           row.appendChild(status);
 
           els.lastTicketQuadros.appendChild(row);
@@ -1221,12 +1258,19 @@
           const work = prepareWorkCanvas(els.cameraVideo, true, true);
           if (!work) return;
           const analysis = analyzeTicketCanvas(work, Number(els.sensitivitySlider.value), true);
-          const valid = analysis.quadros.filter(q => q.numbers.length >= 6 && q.numbers.length <= 20 && !q.canceled);
+          const valid = analysis.quadros.filter(q => q.isValidGame);
+
+          if (analysis.quadros.length === 0) {
+            stableMatchCount = 0;
+            lastLiveSignature = '';
+            els.liveStatusPill.textContent = 'Aguardando volante amarelo da Mega na moldura...';
+            return;
+          }
 
           if (valid.length === 0) {
             stableMatchCount = 0;
             lastLiveSignature = '';
-            els.liveStatusPill.textContent = 'Alinhe os 3 quadros amarelos (mín. 6 dezenas por quadro)';
+            els.liveStatusPill.textContent = `Volante detectado — enquadre firme (${getTargetCount()} dezenas/quadro)`;
             return;
           }
 
@@ -1235,7 +1279,7 @@
 
           if (novelGames.length === 0) {
             stableMatchCount = 0;
-            els.liveStatusPill.textContent = 'Bilhete já lido (sem duplicar) — aponte o próximo';
+            els.liveStatusPill.textContent = 'Bilhete já lido (sem duplicar) — aponte outro bilhete';
             return;
           }
 
@@ -1247,17 +1291,16 @@
             stableMatchCount = 1;
           }
 
-          els.liveStatusPill.textContent = `Detectando ${novelGames.length} ${novelGames.length === 1 ? 'novo jogo' : 'novos jogos'}... mantenha firme`;
+          els.liveStatusPill.textContent = `Confirmando ${novelGames.length} ${novelGames.length === 1 ? 'jogo' : 'jogos'} (${stableMatchCount}/3)... mantenha firme`;
 
-          // Lock in once 2 consecutive frames match identically
-          if (stableMatchCount >= 2 && sig !== lastAutoAddedSignature) {
+          // Lock in once 3 consecutive frames match identically, then stop camera immediately
+          if (stableMatchCount >= 3 && sig !== lastAutoAddedSignature) {
             lastAutoAddedSignature = sig;
             lastAutoCaptureTime = Date.now();
             stableMatchCount = 0;
             processSourceImage(els.cameraVideo, 'Câmera (Auto)', true, true, true);
-            els.liveStatusPill.textContent = `Capturado (${novelGames.length} ${novelGames.length === 1 ? 'jogo' : 'jogos'})! Aponte o próximo bilhete`;
           }
-        }, 700);
+        }, 650);
       }
 
       function stopAutoScanLoop() {
@@ -1434,7 +1477,19 @@
       els.tabCamera.addEventListener('click', () => switchTab('camera'));
       els.tabPreview.addEventListener('click', () => switchTab('preview'));
       els.btnStartCamera.addEventListener('click', startCamera);
+      els.btnScanNext.addEventListener('click', startCamera);
       els.btnStopCamera.addEventListener('click', stopCamera);
+      els.exactCountSelect.addEventListener('change', () => {
+        if (lastAnalyzedImage) {
+          const analysis = analyzeTicketCanvas(
+            lastAnalyzedImage,
+            Number(els.sensitivitySlider.value),
+            lastAnalyzedUseGuideCrop
+          );
+          drawVerificationOverlay(lastAnalyzedImage, analysis);
+          renderLastTicketBreakdown(analysis, `${lastAnalyzedSourceLabel} (${getTargetCount()} dez.)`);
+        }
+      });
       els.btnTorch.addEventListener('click', toggleTorch);
 
       els.btnCaptureNow.addEventListener('click', () => {
